@@ -1,16 +1,27 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from app.api.routes.auth import router as auth_router
 from app.api.routes.extract import router as extract_router
 from app.api.routes.tasks import router as tasks_router
 from app.core.config import get_settings
+from app.core.db import init_db
 
-app = FastAPI(title="Notes to Action")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await init_db()
+    yield
+
+
+app = FastAPI(title="Notes to Action", lifespan=lifespan)
 
 app.include_router(extract_router)
 app.include_router(tasks_router)
+app.include_router(auth_router)
 
 # Serves frontend/dist/ (built via `npm run build` in frontend/) — mounted
 # last so it only catches requests the API router above didn't match.

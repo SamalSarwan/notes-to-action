@@ -2,7 +2,7 @@ import { Autocomplete, Box, Button, Divider, TextField, Typography } from "@mui/
 import { Fragment } from "react";
 
 import ActionItemRow from "@/components/ActionItemRow";
-import { PUSH_TO_TASKS_TEXT, RESULTS_PANEL_TEXT } from "@/constants/messages";
+import { GOOGLE_AUTH_TEXT, PUSH_TO_TASKS_TEXT, RESULTS_PANEL_TEXT } from "@/constants/messages";
 
 import { ActionListContainer, Label, List, TitleRow } from "./ResultsPanel.styles";
 import type { ResultsPanelProps } from "./ResultsPanel.types";
@@ -20,6 +20,7 @@ export default function ResultsPanel({
   onToggleSelected,
   pushStatusByIndex,
   isPushing,
+  googleConnected,
   onPushSelected,
 }: ResultsPanelProps) {
   return (
@@ -56,7 +57,11 @@ export default function ResultsPanel({
             if (value && typeof value !== "string") onTasklistSelected(value);
           }}
           renderInput={(params) => (
-            <TextField {...params} label="Task list (pick existing, or type a name to create one)" required />
+            <TextField
+              {...params}
+              label="Task list (pick existing, or type a name to create one)"
+              required
+            />
           )}
         />
       )}
@@ -92,13 +97,18 @@ export default function ResultsPanel({
             <Button
               variant="contained"
               size="small"
-              disabled={selected.length === 0 || isPushing || !meetingTitle}
+              disabled={selected.length === 0 || isPushing || !meetingTitle || !googleConnected}
               onClick={onPushSelected}
             >
               {isPushing
                 ? PUSH_TO_TASKS_TEXT.pushButtonPushing
                 : `${PUSH_TO_TASKS_TEXT.pushButton} (${selected.length})`}
             </Button>
+            {!googleConnected && (
+              <Typography variant="body2" color="text.secondary">
+                {GOOGLE_AUTH_TEXT.pushRequiresConnection}
+              </Typography>
+            )}
           </ActionListContainer>
         ) : (
           <Typography variant="body2" color="text.secondary">

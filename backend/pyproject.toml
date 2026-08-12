@@ -10,4 +10,7 @@ dependencies = [
     "pydantic-settings>=2.6",
     "google-auth[requests]>=2.35",
     "google-auth-oauthlib>=1.2",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29",
+    "cryptography>=43",
 ]

@@ -14,3 +14,30 @@ export const Brand = styled(Typography)({
   fontSize: 18,
   fontWeight: 800,
 });
+
+export const GoogleAuthGroup = styled(Box)(({ theme }) => ({
+  display: "flex",
+  alignItems: "center",
+  gap: theme.spacing(2),
+}));
+
+export const AccountCard = styled(Box)({
+  display: "flex",
+  flexDirection: "column",
+  minWidth: 260,
+});
+
+export const AccountHeader = styled(Box)(({ theme }) => ({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: theme.spacing(2),
+  padding: `${theme.spacing(6)} ${theme.spacing(5)} ${theme.spacing(5)}`,
+  textAlign: "center",
+}));
+
+export const AccountFooter = styled(Box)(({ theme }) => ({
+  display: "flex",
+  justifyContent: "flex-end",
+  padding: theme.spacing(3),
+}));
