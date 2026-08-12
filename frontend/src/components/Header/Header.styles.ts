@@ -14,3 +14,9 @@ export const Brand = styled(Typography)({
   fontSize: 18,
   fontWeight: 800,
 });
+
+export const GoogleAuthGroup = styled(Box)(({ theme }) => ({
+  display: "flex",
+  alignItems: "center",
+  gap: theme.spacing(2),
+}));

@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A personal, single-user tool that turns pasted meeting notes into a checklist of action items (task, owner, deadline, confidence) plus an inferred meeting title, using a local LLM via Ollama. No database, no user-facing auth, everything else runs on localhost — but items can optionally be pushed to Google Tasks, which does mean a server-side Google OAuth flow and outbound calls to `tasks.googleapis.com`.
+A personal, single-user tool that turns pasted meeting notes into a checklist of action items (task, owner, deadline, confidence) plus an inferred meeting title, using a local LLM via Ollama. No user-facing auth (no login/signup) and everything else runs on localhost — but items can optionally be pushed to Google Tasks, which does mean a server-side Google OAuth flow, a Postgres database holding the connected Google credential, and outbound calls to `tasks.googleapis.com`.
+
+The Postgres dependency exists solely to store one Google OAuth credential per application user (see "Google auth" below) — there's still no login system, and the app always operates as a single bootstrapped "default user" row. The schema is deliberately shaped as if real accounts existed so that adding them later is a swap of one constant, not a rewrite.
 
 ## Project layout
 
@@ -20,7 +22,8 @@ Backend (`cd backend`):
 - `uv run uvicorn app.main:app --reload --port 3000` — dev server with autoreload
 - `uv run python -m app.main` — run once, no reload (reads `PORT` from env, matches the old "just start it" flow)
 - `uv run cli.py <path-to-notes.txt>` — run the extraction pipeline standalone, no server (e.g. `uv run cli.py sample-notes.txt`)
-- `uv run python setup_google_auth.py` — one-time interactive OAuth consent for Google Tasks access; only needed before using the push-to-Google-Tasks feature (see "Google Tasks integration" below)
+
+Google Tasks push requires a running local Postgres and a Google Cloud OAuth **Web application** client — see "Google auth" below. There's no setup script anymore; authorization happens by clicking "Connect to Google" in the running app.
 
 Frontend (`cd frontend`):
 - `npm install`
@@ -34,11 +37,17 @@ There is no automated test suite in either project. `backend/sample-notes.txt` i
 
 ### Running it
 
+A local Postgres server must be reachable at `DATABASE_URL` before the backend will boot at all — `init_db()` runs on startup and creates the `users`/`google_credentials` tables (and the bootstrapped default user row) if they don't exist yet. This is a hard dependency now, not just for the Google Tasks feature — see "Google auth" below for why.
+
 Two modes:
 1. **Dev (hot reload)**: run backend (`uv run uvicorn app.main:app --reload --port 3000`) and frontend (`npm run dev`) simultaneously in separate terminals, open `http://localhost:5173`.
 2. **Plain run**: `npm run build` in `frontend/`, then `uv run python -m app.main` in `backend/`, open `http://localhost:3000`. The backend serves the built static assets itself via Starlette's `StaticFiles(html=True)`, mounted at `/` only if `frontend/dist/` exists.
 
-Env vars (backend, all optional, case-insensitive, also loadable from `backend/.env`): `PORT` (default `3000`), `OLLAMA_URL` (default `http://localhost:11434/api/chat`), `OLLAMA_MODEL` (default `gemma3:1b`), `GOOGLE_CREDENTIALS_PATH` (default `credentials.json`), `GOOGLE_TOKEN_PATH` (default `token.json`). Defined in `app/core/config.py` as a `pydantic-settings` `Settings` class.
+Env vars (backend, case-insensitive, also loadable from `backend/.env`). Defined in `app/core/config.py` as a `pydantic-settings` `Settings` class.
+
+Optional (have defaults): `PORT` (default `3000`), `OLLAMA_URL` (default `http://localhost:11434/api/chat`), `OLLAMA_MODEL` (default `gemma3:1b`), `FRONTEND_URL` (default `http://localhost:5173` — where `/api/auth/google/callback` sends the browser back to).
+
+Required (no default — the app fails fast at startup if any are missing): `DATABASE_URL` (Postgres DSN, e.g. `postgresql+asyncpg://user@localhost:5432/notes_to_action`), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (a Web application OAuth client — see "Google auth" below), `TOKEN_ENCRYPTION_KEY` (a Fernet key encrypting stored Google tokens at rest; generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`).
 
 ## Architecture
 
@@ -47,20 +56,31 @@ Env vars (backend, all optional, case-insensitive, also loadable from `backend/.
 ```
 backend/
   app/
-    main.py            — FastAPI() instance, mounts the extract + push-to-tasks routers + static files
-    core/config.py      — Settings (pydantic-settings)
+    main.py            — FastAPI() instance; lifespan hook runs init_db() on startup; mounts the
+                        extract + tasks + auth routers + static files
+    core/
+      config.py          — Settings (pydantic-settings)
+      db.py               — async SQLAlchemy engine/session factory, get_db() dependency,
+                          init_db() (create_all + bootstraps the default user row)
+      crypto.py            — Fernet encrypt()/decrypt() for tokens at rest
+    models/
+      user.py               — User (id, created_at) + DEFAULT_USER_ID
+      google_credentials.py  — one row per user_id (PK == FK), holds the encrypted tokens
     schemas/
       action_item.py     — ActionItem, Confidence, ExtractRequest/Response (pydantic models)
       google_tasks.py     — PushToTasksRequest/Response, PushItemResult
     api/routes/
       extract.py           — POST /api/extract route
-      push_to_tasks.py      — POST /api/push-to-tasks route
+      tasks.py               — POST /api/push-to-tasks, GET /api/task-lists
+      auth.py                 — GET /api/auth/google(/callback|/status), DELETE /api/auth/google
     services/
       ollama_client.py  — call_ollama(): the raw httpx call to Ollama + the schema + quirk normalization
       pipeline.py        — prompts + extract()/verify()/meeting_notes_to_action_items()
-      google_tasks_client.py — OAuth-authenticated httpx calls to tasks.googleapis.com
+      google_oauth.py     — builds the OAuth consent URL, holds the in-memory CSRF state store,
+                          exchanges the callback's code for credentials
+      google_tasks_client.py — get_valid_credentials() (DB-backed, refreshes + re-persists
+                          expired tokens) + OAuth-authenticated httpx calls to tasks.googleapis.com
   cli.py                 — standalone entry point, imports app.services.pipeline directly
-  setup_google_auth.py    — standalone one-time OAuth consent script (see below)
 ```
 `pipeline.py` is deliberately independent of the HTTP layer — imported by both the route and `cli.py`.
 
@@ -75,21 +95,28 @@ Both calls share one JSON schema (`ACTION_ITEMS_SCHEMA` in `ollama_client.py`) p
 - After parsing the response, any `deadline` that came back as the literal string `"null"` (the model typing the word instead of emitting a JSON null) is normalized to a real `None`. Downstream code checks truthiness of `item.deadline`, so a stray string `"null"` would render as a fake deadline.
 - The model doesn't reliably comply with the "append a date if the notes state one" part of `meeting_title`'s instructions — `gemma3:1b` is small enough that conditional instructions like this aren't consistently followed. Not a bug to "fix" further; just a known ceiling for this model size.
 
-### Google Tasks integration
+### Google auth
 
-Selected action items can be pushed to the user's real Google Tasks. This is the one place the app leaves localhost.
+Google Tasks push needs a connected Google account. This is the one place the app leaves localhost, and the one place it touches Postgres.
 
-- **Auth**: `credentials.json` (a Desktop-app OAuth client downloaded from Google Cloud Console, gitignored) plus a one-time `uv run python setup_google_auth.py` run (opens a browser, completes consent via `google_auth_oauthlib`'s `InstalledAppFlow.run_local_server()`, writes a local `token.json`, also gitignored). The FastAPI server never runs that interactive flow itself — it only reads/refreshes `token.json` (`get_valid_credentials()` in `google_tasks_client.py`), raising a `RuntimeError` naming the setup command if the token file is missing or unrecoverable.
-- **Push flow**: `POST /api/push-to-tasks` takes `{ title, items }`. It first creates a **new Google Tasks list** named `title` (`create_tasklist()`, `POST .../tasks/v1/users/@me/lists`), then pushes every item into that new list concurrently (`asyncio.gather`, one `tasks.insert` call per item — Google Tasks has no bulk-insert endpoint, so concurrency is what keeps N items from taking N sequential round-trips). Each item's `task`/`owner`/`deadline` become the Google Task's `title`/`notes` — `deadline` is folded into free-text `notes`, not Google Tasks' structured `due` field (no date-parsing exists in this app; deadlines are LLM-extracted free text like "Friday", not real dates). A list-creation failure aborts the whole push (502); per-item push failures are collected individually so partial success/failure is always visible in the response, never all-or-nothing.
-- Re-pushing an already-pushed item creates a duplicate task (and a duplicate list, since `title` produces a fresh list every call) — there's no server-side dedup, matching the "no database" design. The frontend's `push` slice auto-deselects successfully-pushed items specifically to avoid this in the common case.
+- **OAuth client**: a Google Cloud **Web application** OAuth client (not Desktop) — `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`/`GOOGLE_REDIRECT_URI` env vars, no `credentials.json` file. The redirect URI must exactly match what's registered in Cloud Console (e.g. `http://localhost:3000/api/auth/google/callback`), and Google only redirects there directly — never through the Vite dev proxy on `:5173`.
+- **Connect flow**: `GET /api/auth/google` builds the consent URL (`google_oauth.build_authorization_url()`, `google_auth_oauthlib.flow.Flow`) and 302s to Google. The `state` param is minted per attempt and held in an in-memory, short-TTL dict (`google_oauth._pending_states`) — fine for a single-process deployment, not shared across multiple workers. `GET /api/auth/google/callback` verifies that state, exchanges the code (`exchange_code()`), and upserts one `google_credentials` row (Fernet-encrypted `refresh_token`/`access_token`, via `app/core/crypto.py`) for the single bootstrapped user (`DEFAULT_USER_ID`), then redirects back to `FRONTEND_URL` (`?google=error` on failure, nothing on success — the frontend's status query just reflects the truth on mount).
+- **Reading credentials**: `get_valid_credentials(db)` in `google_tasks_client.py` loads and decrypts the current user's row, refreshes the access token if expired (`credentials.refresh()`, run via `asyncio.to_thread` since it's a blocking call), and re-encrypts + persists the refreshed token back to the row. A missing row or an irrecoverable refresh (revoked grant — `RefreshError`) deletes the row and raises `RuntimeError`, which the API layer turns into a 400 the frontend maps to "Connect Google".
+- **Status/disconnect**: `GET /api/auth/google/status` returns `{ connected: bool }` (row exists or not). `DELETE /api/auth/google` deletes the row.
+- **Single implicit user**: there's no login system, so every request is treated as `DEFAULT_USER_ID` (bootstrapped once by `init_db()`). Every credential query is already scoped by `user_id`, though — the migration to real multi-user accounts is swapping that one constant for a session-derived id, not a schema or query rewrite.
+
+### Google Tasks push
+
+- **Push flow**: `POST /api/push-to-tasks` takes `{ title, items }` or `{ tasklist_id, items }`. Without a `tasklist_id` it first creates a **new Google Tasks list** named `title` (`create_tasklist()`, `POST .../tasks/v1/users/@me/lists`); with one, it reuses that existing list. Either way it then pushes every item into that list concurrently (`asyncio.gather`, one `tasks.insert` call per item — Google Tasks has no bulk-insert endpoint, so concurrency is what keeps N items from taking N sequential round-trips). Each item's `task`/`owner`/`deadline` become the Google Task's `title`/`notes` — `deadline` is folded into free-text `notes`, not Google Tasks' structured `due` field (no date-parsing exists in this app; deadlines are LLM-extracted free text like "Friday", not real dates). A list-creation failure aborts the whole push (502); per-item push failures are collected individually so partial success/failure is always visible in the response, never all-or-nothing.
+- Re-pushing an already-pushed item into a freshly-created list creates a duplicate task — there's no server-side dedup of pushed items (only the Google credential itself is now persisted). The frontend's `push` slice auto-deselects successfully-pushed items specifically to avoid this in the common case.
 
 ### Backend ↔ frontend boundary
 
-The backend has three responsibilities: serve `frontend/dist/` as static files, expose `POST /api/extract` (reads `{ notes }`, runs the pipeline, returns `{ meeting_title, items }`), and expose `POST /api/push-to-tasks` (reads `{ title, items }`, pushes to Google Tasks, returns `{ results }`). It does not know about Vite, HMR, or the dev proxy — that's entirely configured on the frontend side in `frontend/vite.config.ts`.
+The backend's responsibilities: serve `frontend/dist/` as static files, expose `POST /api/extract` (reads `{ notes }`, runs the pipeline, returns `{ meeting_title, items }`), expose `POST /api/push-to-tasks` / `GET /api/task-lists`, and expose the `GET/DELETE /api/auth/google*` endpoints (see "Google auth" above) — the only ones that redirect the browser rather than returning JSON. It does not know about Vite, HMR, or the dev proxy — that's entirely configured on the frontend side in `frontend/vite.config.ts`.
 
-The error response shape is hand-matched to what the frontend already expects (`{ "error": "..." }`) rather than FastAPI's default `HTTPException` body (`{ "detail": "..." }`) — see the `JSONResponse(...)` calls in both route files. Don't switch those to `raise HTTPException(...)` without also updating the corresponding RTK Query service's `transformErrorResponse` (see "Frontend structure" below).
+The error response shape is hand-matched to what the frontend already expects (`{ "error": "..." }`) rather than FastAPI's default `HTTPException` body (`{ "detail": "..." }`) — see the `JSONResponse(...)` calls in the extract/tasks route files. Don't switch those to `raise HTTPException(...)` without also updating the corresponding RTK Query service's `transformErrorResponse` (see "Frontend structure" below).
 
-The frontend has no knowledge of Ollama, the pipeline internals, or the Google Tasks API — it only talks to `/api/extract` and `/api/push-to-tasks` (see `frontend/src/services/`). The `ActionItem`/`Confidence` shape is duplicated (not shared/imported) between `backend/app/schemas/action_item.py` and `frontend/src/types.ts` since the two projects don't share a build graph or a language.
+The frontend has no knowledge of Ollama, the pipeline internals, or the Google Tasks API — it only talks to `/api/extract`, `/api/push-to-tasks`, `/api/task-lists`, and `/api/auth/google*` (see `frontend/src/services/`). The `ActionItem`/`Confidence` shape is duplicated (not shared/imported) between `backend/app/schemas/action_item.py` and `frontend/src/types.ts` since the two projects don't share a build graph or a language. The frontend never sees a Google token of any kind — it only ever asks its own backend "is Google connected?" via `/api/auth/google/status`.
 
 ### Frontend structure
 
@@ -124,8 +151,10 @@ frontend/src/
                                 matchFulfilled matcher whenever a fresh extraction lands
   services/                  — one folder per RTK Query API: X.service.ts + index.ts
     baseApi/                    — the empty createApi(): reducerPath, fetchBaseQuery + prepareHeaders
-                                (the one place an auth header would get attached — there's no token
-                                to attach yet, so this is a scaffolded no-op today)
+                                (the one place an auth header to *our own backend* would get
+                                attached — there's no such token yet, so this is a scaffolded
+                                no-op; unrelated to Google auth, which the frontend never touches
+                                directly — see authApi below); tagTypes: ["TaskList", "GoogleAuth"]
     extractApi/                  — injects the extractActionItems mutation (POST /api/extract);
                                 transformResponse maps wire snake_case -> app camelCase
     taskApi/                        — injects pushActionItemsToTasks (POST /api/push-to-tasks) and
@@ -134,6 +163,12 @@ frontend/src/
                                     "TaskList" tag so getTasklists refetches and the new list shows up;
                                     pushing into an existing tasklist_id doesn't, since the set of
                                     lists hasn't changed
+    authApi/                          — injects getGoogleAuthStatus (GET /api/auth/google/status,
+                                      a query tagged "GoogleAuth") and disconnectGoogle (DELETE
+                                      /api/auth/google, invalidates it). Connecting itself isn't
+                                      an RTK Query call — it's a real browser navigation
+                                      (window.location.href = API_ROUTES.googleAuth) so Google's
+                                      redirect chain works, done directly in HeaderContainer
   models/                     — wire-format request/response types only (what the backend's JSON
                               actually looks like), one file per endpoint pair; both files import
                               ActionItem from types.ts rather than redefining it
@@ -154,12 +189,19 @@ frontend/src/
     NotesContainer/                 — owns convert()/fillSample(); fillSample resets the meeting/push
                                     slices too (they only reset themselves via a matcher when a new
                                     extraction succeeds, and loading a sample doesn't trigger one)
-    ResultsContainer/               — owns the meeting/push slices (reads + dispatches) and the
-                                    onPushSelected handler; renders the presentational ResultsPanel
+    ResultsContainer/               — owns the meeting/push slices (reads + dispatches), the Google
+                                    connection status (gates the push button + shows a hint when
+                                    disconnected), and the onPushSelected handler; renders the
+                                    presentational ResultsPanel
+    HeaderContainer/                 — owns the Google auth status query + disconnect mutation, and
+                                    reads the `?google=error` marker the OAuth callback redirects
+                                    back with on failure (stripped from the URL once read); renders
+                                    the presentational Header
   components/
     Header/, NotesPanel/, ResultsPanel/, ActionItemRow/, ConfidenceTag/,
     ErrorBoundary/, ErrorFallback/, RouteErrorFallback/
 ```
+`Header` is the one component with a container (`HeaderContainer`) despite looking like it should be prop-less like `HomePage` — the "always visible, independent of what page you're on" nature of the Google connection status is genuinely container-shaped business logic (an API call + derived UI state), not page-level orchestration, so it follows the same pattern as `NotesContainer`/`ResultsContainer` rather than the pathless-route convention used for pages.
 
 **Component layering** — three layers, each with a specific job:
 - **`pages/`** — one per route. Owns API calls (RTK Query mutation/query hooks) — the one thing genuinely shared between sibling containers, since they can't otherwise both read one mutation's result — and derives the plain primitives (`status`/`error`/`items`) each container needs from it. Nothing else; no orchestration logic of its own. Takes no props (rendered directly by `router.tsx`), so no `.types.ts`.

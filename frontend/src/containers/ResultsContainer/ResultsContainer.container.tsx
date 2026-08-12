@@ -4,6 +4,7 @@ import ResultsPanel from "@/components/ResultsPanel";
 import { ERROR_MESSAGES } from "@/constants/messages";
 import { selectTasklist, setMeetingTitle } from "@/features/meeting";
 import { markPushing, markPushSettled, toggleSelected } from "@/features/push";
+import { useGetGoogleAuthStatusQuery } from "@/services/authApi";
 import { useGetTasklistsQuery } from "@/services/taskApi";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import type { ItemPushState } from "@/types";
@@ -15,9 +16,15 @@ import type { ResultsContainerProps } from "./ResultsContainer.types";
  * to the `meeting`/`push` slices, builds the push request, and drives the
  * push mutation the page passed in. Renders the presentational `ResultsPanel`.
  */
-export default function ResultsContainer({ status, items, pushActionItemsToTasks, isPushing }: ResultsContainerProps) {
+export default function ResultsContainer({
+  status,
+  items,
+  pushActionItemsToTasks,
+  isPushing,
+}: ResultsContainerProps) {
   const dispatch = useAppDispatch();
   const { data: tasklists } = useGetTasklistsQuery();
+  const { data: googleConnected } = useGetGoogleAuthStatusQuery();
 
   const meetingTitle = useAppSelector((state) => state.meeting.title);
   const selectedTasklistId = useAppSelector((state) => state.meeting.selectedTasklistId);
@@ -48,7 +55,7 @@ export default function ResultsContainer({ status, items, pushActionItemsToTasks
   }, [pushStatusByIndex, targetKey]);
 
   const onPushSelected = async () => {
-    if (selected.length === 0 || isPushing || !meetingTitle.trim()) return;
+    if (selected.length === 0 || isPushing || !meetingTitle.trim() || !googleConnected) return;
     // Snapshot so a fresh extraction landing mid-flight doesn't get this
     // response's status painted onto an unrelated new item list.
     const requestItems = items;
@@ -79,7 +86,10 @@ export default function ResultsContainer({ status, items, pushActionItemsToTasks
       dispatch(
         markPushSettled({
           targetKey,
-          entries: selected.map((i) => ({ index: i, itemState: { status: "error", error: message } })),
+          entries: selected.map((i) => ({
+            index: i,
+            itemState: { status: "error", error: message },
+          })),
         }),
       );
     }
@@ -98,6 +108,7 @@ export default function ResultsContainer({ status, items, pushActionItemsToTasks
       onToggleSelected={(index) => dispatch(toggleSelected(index))}
       pushStatusByIndex={currentPushStatusByIndex}
       isPushing={isPushing}
+      googleConnected={googleConnected ?? false}
       onPushSelected={onPushSelected}
     />
   );

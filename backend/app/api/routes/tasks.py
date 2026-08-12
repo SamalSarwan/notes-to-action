@@ -2,9 +2,11 @@ import asyncio
 import logging
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_db
 from app.schemas.action_item import ActionItem
 from app.schemas.google_tasks import PushItemResult, PushToTasksRequest, PushToTasksResponse, TaskListResponse
 from app.services.google_tasks_client import create_tasklist, get_tasklists, get_valid_credentials, push_action_item
@@ -15,14 +17,16 @@ router = APIRouter()
 
 
 @router.post("/api/push-to-tasks", response_model=PushToTasksResponse)
-async def push_to_tasks(payload: PushToTasksRequest) -> PushToTasksResponse | JSONResponse:
+async def push_to_tasks(
+    payload: PushToTasksRequest, db: AsyncSession = Depends(get_db)
+) -> PushToTasksResponse | JSONResponse:
     if not (payload.tasklist_id or (payload.title and payload.title.strip())):
         return JSONResponse(status_code=400, content={"error": "tasklist_id or title is required"})
     if not payload.items:
         return JSONResponse(status_code=400, content={"error": "items is required"})
 
     try:
-        credentials = await asyncio.to_thread(get_valid_credentials)
+        credentials = await get_valid_credentials(db)
     except RuntimeError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
 
@@ -54,9 +58,9 @@ async def push_to_tasks(payload: PushToTasksRequest) -> PushToTasksResponse | JS
     return PushToTasksResponse(results=list(results))
 
 @router.get("/api/task-lists", response_model=TaskListResponse)
-async def get_user_tasklists() -> TaskListResponse | JSONResponse:
+async def get_user_tasklists(db: AsyncSession = Depends(get_db)) -> TaskListResponse | JSONResponse:
     try:
-        credentials = await asyncio.to_thread(get_valid_credentials)
+        credentials = await get_valid_credentials(db)
     except RuntimeError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
 

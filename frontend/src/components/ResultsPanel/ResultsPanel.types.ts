@@ -32,6 +32,8 @@ export interface ResultsPanelProps {
   pushStatusByIndex: Record<number, ItemPushState>;
   /** Whether a push request is currently in flight. */
   isPushing: boolean;
+  /** Whether the backend currently holds a valid Google credential — pushing is disabled until it does. */
+  googleConnected: boolean;
   /** Pushes the currently selected items to Google Tasks. */
   onPushSelected: () => void;
 }

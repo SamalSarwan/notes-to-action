@@ -10,7 +10,7 @@ import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
  */
 export const baseApi = createApi({
   reducerPath: "api",
-  tagTypes: ["TaskList"],
+  tagTypes: ["TaskList", "GoogleAuth"],
   baseQuery: fetchBaseQuery({
     baseUrl: "", // routes in @/constants/routes already include the /api prefix
     prepareHeaders: (headers) => {

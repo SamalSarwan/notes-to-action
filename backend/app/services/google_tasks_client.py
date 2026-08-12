@@ -1,49 +1,63 @@
-from pathlib import Path
+import asyncio
 
 import httpx
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.crypto import decrypt, encrypt
+from app.models.google_credentials import GoogleCredentials
+from app.models.user import DEFAULT_USER_ID
 from app.schemas.action_item import ActionItem
-
-# Shared with setup_google_auth.py, which performs the one-time interactive
-# consent that this module's refresh logic depends on.
-SCOPES = ["https://www.googleapis.com/auth/tasks"]
-
-_cached_credentials: Credentials | None = None
+from app.services.google_oauth import SCOPES
 
 
-def get_valid_credentials() -> Credentials:
-    """Loads token.json (cached in-process) and refreshes it if expired.
+async def get_valid_credentials(db: AsyncSession) -> Credentials:
+    """Loads the current user's Google credentials from the database and
+    refreshes the access token if it's expired, persisting the refreshed
+    token back.
 
-    Blocking (file + network I/O) — callers on the async path must run this
-    via asyncio.to_thread. Safe to cache as a module-level singleton since
-    this is a single-user, single-process personal tool.
+    Raises RuntimeError if Google isn't connected, or if the stored refresh
+    token has been revoked and reconnecting is required — the API layer
+    turns either into a 400 the frontend uses to show "Connect Google".
     """
-    global _cached_credentials
     settings = get_settings()
-    token_path = Path(settings.google_token_path)
+    row = await db.get(GoogleCredentials, DEFAULT_USER_ID)
+    if row is None:
+        raise RuntimeError("Google isn't connected. Connect it from the app first.")
 
-    if _cached_credentials is None:
-        if not token_path.is_file():
-            raise RuntimeError(
-                f"{token_path} not found. Run `uv run python setup_google_auth.py` "
-                "once to authorize Google Tasks access."
-            )
-        _cached_credentials = Credentials.from_authorized_user_file(str(token_path), SCOPES)
+    credentials = Credentials(
+        token=decrypt(row.access_token_encrypted),
+        refresh_token=decrypt(row.refresh_token_encrypted),
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=settings.google_client_id,
+        client_secret=settings.google_client_secret,
+        scopes=SCOPES,
+        expiry=row.access_token_expires_at,
+    )
 
-    if not _cached_credentials.valid:
-        if _cached_credentials.expired and _cached_credentials.refresh_token:
-            _cached_credentials.refresh(Request())
-            token_path.write_text(_cached_credentials.to_json())
-        else:
-            raise RuntimeError(
-                f"Stored Google credentials in {token_path} are invalid and can't be "
-                f"refreshed. Delete {token_path} and re-run `uv run python setup_google_auth.py`."
-            )
+    if not credentials.valid:
+        if not (credentials.expired and credentials.refresh_token):
+            await db.delete(row)
+            await db.commit()
+            raise RuntimeError("Stored Google credentials are invalid. Reconnect Google.")
 
-    return _cached_credentials
+        try:
+            # google-auth's refresh() is a blocking network call — run it off
+            # the event loop rather than stalling every other request.
+            await asyncio.to_thread(credentials.refresh, Request())
+        except RefreshError as exc:
+            await db.delete(row)
+            await db.commit()
+            raise RuntimeError("Google access was revoked or expired. Reconnect Google.") from exc
+
+        row.access_token_encrypted = encrypt(credentials.token)
+        row.access_token_expires_at = credentials.expiry
+        await db.commit()
+
+    return credentials
 
 async def create_tasklist(title: str, credentials: Credentials, client: httpx.AsyncClient) -> str:
     response = await client.post(

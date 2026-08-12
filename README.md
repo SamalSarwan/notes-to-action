@@ -23,9 +23,18 @@ The backend serves the built frontend itself in production — there's no separa
   ollama pull gemma3:1b
   ```
   (Or any other model — set `OLLAMA_MODEL` accordingly. `gemma3:1b` is the default because it's small and fast; it's also small enough to have a few documented quirks the backend works around, see `backend/app/services/ollama_client.py`.)
-- **(Optional)** A Google Cloud project with the Tasks API enabled, if you want the "push to Google Tasks" feature — see [Google Tasks setup](#google-tasks-setup-optional) below.
+- **Postgres**, running locally and reachable. The backend won't start without it — it stores the connected Google credential (see [Google Tasks setup](#google-tasks-setup) below), and `DATABASE_URL` has no default.
+- A Google Cloud project with the Tasks API enabled and a **Web application** OAuth client, for the "push to Google Tasks" feature — see [Google Tasks setup](#google-tasks-setup) below. Also required at startup (no default `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`), even if you don't end up using the push feature.
 
 ## Quick start
+
+Create the database once (any Postgres will do — this assumes a local install):
+
+```bash
+createdb notes_to_action
+```
+
+Then set up `backend/.env` — see [Backend setup](#backend-setup) and [Google Tasks setup](#google-tasks-setup) below for what each variable needs to be before the server will boot.
 
 Two ways to run it:
 
@@ -79,35 +88,40 @@ This creates `.venv/` and installs everything from `pyproject.toml` / `uv.lock`.
 | `uv run uvicorn app.main:app --reload --port 3000` | Dev server with autoreload |
 | `uv run python -m app.main` | Run once, no reload (reads `PORT` from env) |
 | `uv run cli.py sample-notes.txt` | Run the extraction pipeline standalone, no server — useful for iterating on prompts without the UI |
-| `uv run python setup_google_auth.py` | One-time interactive Google OAuth consent (only needed for the Google Tasks push feature) |
 
-**Environment variables** (all optional, case-insensitive, loadable from `backend/.env`):
+**Environment variables** (case-insensitive, loadable from `backend/.env`):
+
+Optional, have defaults:
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | Port the backend listens on |
 | `OLLAMA_URL` | `http://localhost:11434/api/chat` | Where to reach Ollama |
 | `OLLAMA_MODEL` | `gemma3:1b` | Which local model to use |
-| `GOOGLE_CREDENTIALS_PATH` | `credentials.json` | Path to the downloaded OAuth client secret (see below) |
-| `GOOGLE_TOKEN_PATH` | `token.json` | Where the authorized token gets written after setup |
+| `FRONTEND_URL` | `http://localhost:5173` | Where the Google OAuth callback sends your browser back to |
+
+Required — the backend fails fast at startup if any are missing:
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres DSN, e.g. `postgresql+asyncpg://user@localhost:5432/notes_to_action` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | From a Web application OAuth client (see below) |
+| `GOOGLE_REDIRECT_URI` | Must exactly match a redirect URI registered on that client, e.g. `http://localhost:3000/api/auth/google/callback` |
+| `TOKEN_ENCRYPTION_KEY` | Fernet key encrypting stored Google tokens at rest — generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 
 There's no automated test suite yet. `backend/sample-notes.txt` is a fixture for manually exercising the pipeline via the CLI.
 
-### Google Tasks setup (optional)
+### Google Tasks setup
 
-Only needed if you want to push extracted action items into real Google Tasks lists.
+The push-to-Google-Tasks feature needs a connected Google account. Unlike the rest of the app, this step requires the Cloud Console — but authorizing itself happens entirely in the UI, no CLI script involved.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project (or use an existing one) and enable the **Google Tasks API**.
-2. Under **APIs & Services → Credentials**, create an OAuth client ID of type **Desktop app**. Download it and save it as `backend/credentials.json` (this path is gitignored — never commit it).
-3. Run the one-time interactive consent flow:
-   ```bash
-   cd backend
-   uv run python setup_google_auth.py
-   ```
-   This opens a browser for you to approve access, then writes `backend/token.json` (also gitignored). The running server reads and auto-refreshes this token — you don't need to repeat this step unless the token becomes invalid.
-4. Push selected action items to a new or existing Google Tasks list from the results panel in the UI.
-
-> This flow is being replaced by an in-app "Connect to Google" web OAuth flow, backed by a database instead of `token.json` — tracked separately, not yet merged.
+2. Under **APIs & Services → Credentials**, create an OAuth client ID of type **Web application** (not Desktop app — this flow needs a registered redirect URI, which Desktop clients don't support).
+3. Add an authorized redirect URI matching `GOOGLE_REDIRECT_URI` exactly — for local dev, `http://localhost:3000/api/auth/google/callback` (port `3000`, the backend's own origin — Google redirects there directly, never through the Vite dev proxy).
+4. Copy the **Client ID** and **Client secret** into `backend/.env` as `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`. No file to download and gitignore this time.
+5. Under **OAuth consent screen**, confirm the app is in **Testing** status and your Google account is listed under **Test users** — unverified apps only let listed test users complete consent.
+6. Start the app and click **Connect to Google** in the header. You'll be sent to Google, asked to approve access, and redirected back — the header then shows "Google connected." The credential (access + refresh token, encrypted at rest) is stored in Postgres against a single bootstrapped application user; there's no per-browser or per-account separation yet, since this is still a single-user tool under the hood. Click **Disconnect** to revoke it locally and reconnect (e.g. to switch Google accounts).
+7. Push selected action items to a new or existing Google Tasks list from the results panel — the button is disabled with a hint until step 6 is done.
 
 ## Frontend setup
 
