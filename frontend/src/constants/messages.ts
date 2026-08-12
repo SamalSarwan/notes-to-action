@@ -46,14 +46,15 @@ export const PUSH_TO_TASKS_TEXT = {
   itemPushed: "Pushed to Google Tasks",
 } as const;
 
-/** Copy for the Google connect/disconnect control in the header. */
+/** Copy for the Google connect control and account popover in the header. */
 export const GOOGLE_AUTH_TEXT = {
   connectButton: "Connect to Google",
-  disconnectButton: "Disconnect",
+  logoutButton: "Log out",
   connectedLabel: "Google connected",
   notConnectedLabel: "Google not connected",
   connectError: "Couldn't connect to Google — try again.",
   pushRequiresConnection: "Connect to Google above to push action items.",
+  accountMenuLabel: "Google account",
 } as const;
 
 /** Copy for the runtime-error fallback UI. */

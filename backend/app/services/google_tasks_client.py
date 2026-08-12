@@ -1,3 +1,8 @@
+"""Authenticated calls to the Google Tasks API, plus the one function that
+turns a stored :class:`~app.models.google_credentials.GoogleCredentials` row
+back into live, refreshed credentials.
+"""
+
 import asyncio
 
 import httpx
@@ -19,9 +24,14 @@ async def get_valid_credentials(db: AsyncSession) -> Credentials:
     refreshes the access token if it's expired, persisting the refreshed
     token back.
 
-    Raises RuntimeError if Google isn't connected, or if the stored refresh
-    token has been revoked and reconnecting is required — the API layer
-    turns either into a 400 the frontend uses to show "Connect Google".
+    :param db: An open database session.
+    :type db: sqlalchemy.ext.asyncio.AsyncSession
+    :return: Valid, ready-to-use credentials for the connected account.
+    :rtype: google.oauth2.credentials.Credentials
+    :raises RuntimeError: If Google isn't connected (no stored row), or if
+        the stored refresh token has been revoked/expired and reconnecting
+        is required. In both cases the row is deleted first. The API layer
+        turns this into a 400 the frontend uses to show "Connect Google".
     """
     settings = get_settings()
     row = await db.get(GoogleCredentials, DEFAULT_USER_ID)
@@ -59,7 +69,20 @@ async def get_valid_credentials(db: AsyncSession) -> Credentials:
 
     return credentials
 
+
 async def create_tasklist(title: str, credentials: Credentials, client: httpx.AsyncClient) -> str:
+    """Creates a new Google Tasks list.
+
+    :param title: The new list's title.
+    :type title: str
+    :param credentials: Valid credentials for the account to create the list under.
+    :type credentials: google.oauth2.credentials.Credentials
+    :param client: An open HTTP client to issue the request on.
+    :type client: httpx.AsyncClient
+    :return: The newly created list's id.
+    :rtype: str
+    :raises RuntimeError: If the Google Tasks API returns an error response.
+    """
     response = await client.post(
         "https://tasks.googleapis.com/tasks/v1/users/@me/lists",
         headers={"Authorization": f"Bearer {credentials.token}"},
@@ -75,6 +98,25 @@ async def create_tasklist(title: str, credentials: Credentials, client: httpx.As
 async def push_action_item(
     item: ActionItem, tasklist_id: str, credentials: Credentials, client: httpx.AsyncClient
 ) -> dict:
+    """Creates a single Google Task from an extracted action item.
+
+    ``item.owner``/``item.deadline`` are folded into the task's free-text
+    ``notes`` field — Google Tasks' structured ``due`` field isn't used,
+    since deadlines here are LLM-extracted free text (e.g. "Friday"), not
+    real parsed dates.
+
+    :param item: The action item to push.
+    :type item: app.schemas.action_item.ActionItem
+    :param tasklist_id: The id of the Google Tasks list to add it to.
+    :type tasklist_id: str
+    :param credentials: Valid credentials for the account that owns ``tasklist_id``.
+    :type credentials: google.oauth2.credentials.Credentials
+    :param client: An open HTTP client to issue the request on.
+    :type client: httpx.AsyncClient
+    :return: The created task's raw JSON representation from the Google Tasks API.
+    :rtype: dict
+    :raises RuntimeError: If the Google Tasks API returns an error response.
+    """
     notes_lines = [f"Owner: {item.owner}"]
     if item.deadline:
         notes_lines.append(f"Deadline (as noted): {item.deadline}")
@@ -90,7 +132,19 @@ async def push_action_item(
 
     return response.json()
 
+
 async def get_tasklists(credentials: Credentials, client: httpx.AsyncClient) -> dict:
+    """Fetches the connected account's Google Tasks lists.
+
+    :param credentials: Valid credentials for the account to fetch lists for.
+    :type credentials: google.oauth2.credentials.Credentials
+    :param client: An open HTTP client to issue the request on.
+    :type client: httpx.AsyncClient
+    :return: The raw JSON response from ``tasklists.list`` — notably an
+        ``items`` key with each list's ``id``/``title``.
+    :rtype: dict
+    :raises RuntimeError: If the Google Tasks API returns an error response.
+    """
     response = await client.get(
         "https://tasks.googleapis.com/tasks/v1/users/@me/lists",
         headers={"Authorization": f"Bearer {credentials.token}"},

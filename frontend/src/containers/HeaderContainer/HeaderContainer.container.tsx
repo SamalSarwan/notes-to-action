@@ -11,7 +11,7 @@ import { useDisconnectGoogleMutation, useGetGoogleAuthStatusQuery } from "@/serv
  * already reflects reality on mount). Renders the presentational `Header`.
  */
 export default function HeaderContainer() {
-  const { data: connected, isLoading: isStatusLoading } = useGetGoogleAuthStatusQuery();
+  const { data: authStatus, isLoading: isStatusLoading } = useGetGoogleAuthStatusQuery();
   const [disconnectGoogle, { isLoading: isDisconnecting }] = useDisconnectGoogleMutation();
   const [showConnectError] = useState(
     () => new URLSearchParams(window.location.search).get("google") === "error",
@@ -30,7 +30,10 @@ export default function HeaderContainer() {
 
   return (
     <Header
-      connected={connected ?? false}
+      connected={authStatus?.connected ?? false}
+      name={authStatus?.name ?? null}
+      email={authStatus?.email ?? null}
+      picture={authStatus?.picture ?? null}
       isLoading={isStatusLoading || isDisconnecting}
       showConnectError={showConnectError}
       onConnect={() => {

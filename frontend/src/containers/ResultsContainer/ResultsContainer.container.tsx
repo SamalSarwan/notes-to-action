@@ -24,7 +24,8 @@ export default function ResultsContainer({
 }: ResultsContainerProps) {
   const dispatch = useAppDispatch();
   const { data: tasklists } = useGetTasklistsQuery();
-  const { data: googleConnected } = useGetGoogleAuthStatusQuery();
+  const { data: googleAuthStatus } = useGetGoogleAuthStatusQuery();
+  const googleConnected = googleAuthStatus?.connected ?? false;
 
   const meetingTitle = useAppSelector((state) => state.meeting.title);
   const selectedTasklistId = useAppSelector((state) => state.meeting.selectedTasklistId);
@@ -108,7 +109,7 @@ export default function ResultsContainer({
       onToggleSelected={(index) => dispatch(toggleSelected(index))}
       pushStatusByIndex={currentPushStatusByIndex}
       isPushing={isPushing}
-      googleConnected={googleConnected ?? false}
+      googleConnected={googleConnected}
       onPushSelected={onPushSelected}
     />
   );
