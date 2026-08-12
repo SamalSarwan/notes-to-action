@@ -1,0 +1,31 @@
+Team sync - Aug 10
+
+Sarah: Okay, quick recap on the Q3 launch. Where are we on pricing?
+
+Mike: I'll send the updated pricing sheet to the client by Friday. Just need
+finance to sign off first.
+
+Sarah: Great. What about the onboarding docs?
+
+Priya: Those are basically done, just need a final read-through. I don't think
+that's urgent.
+
+Sarah: Can you also loop in design about the new landing page? I think we
+mentioned that last week but never assigned it.
+
+Mike: Yeah, someone should ping design this week.
+
+Sarah: Let's make sure we have the demo environment ready before the client
+call next Tuesday.
+
+Priya: I can take that.
+
+Sarah: Also, we really need to fix the flaky CI pipeline at some point, it's
+been annoying everyone.
+
+Mike: Agreed, no owner on that yet though.
+
+Sarah: Last thing - John, can you finalize the contract redlines by end of day
+tomorrow?
+
+John: Yep, on it.

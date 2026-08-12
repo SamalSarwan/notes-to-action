@@ -1,0 +1,13 @@
+# frontend
+node_modules/
+dist/
+
+# backend
+.venv/
+__pycache__/
+*.pyc
+.env
+
+# Google Tasks secrets (backend/credentials.json, backend/token.json)
+credentials.json
+token.json

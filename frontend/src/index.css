@@ -1,0 +1,6 @@
+@import url("https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap");
+
+/* Body background/color/reset now come from MUI's <CssBaseline> + theme. */
+::selection {
+  background: rgba(236, 48, 19, 0.3);
+}

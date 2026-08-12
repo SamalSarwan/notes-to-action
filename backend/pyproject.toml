@@ -1,0 +1,13 @@
+[project]
+name = "notes-to-action-backend"
+version = "1.0.0"
+description = "FastAPI backend for the meeting notes to action items pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.27",
+    "pydantic-settings>=2.6",
+    "google-auth[requests]>=2.35",
+    "google-auth-oauthlib>=1.2",
+]
